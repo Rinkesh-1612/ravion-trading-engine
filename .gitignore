@@ -1,0 +1,47 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.template
+vault/vault-keys.json
+vault/secrets.json
+*.token
+*.secret
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# Rust
+target/
+*.so
+
+# Logs
+logs/
+*.log
+
+# Data
+*.parquet
+*.csv
+!*.template.csv
+*.xlsx
+
+# Replay / analysis output artifacts (generated, not source)
+replay_out/
+runs/
+**/replay_out/
+replay_out_debug.txt
+reversal_analysis_report.md
+
+# Temp files
+*.tmp
+*.gz.tmp
+
+# IDE
+.vscode/
+.idea/
+*.swp

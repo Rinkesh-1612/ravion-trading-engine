@@ -1,0 +1,11 @@
+[package]
+name = "ravion-log"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rdkafka            = { workspace = true }
+tracing            = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde_json         = { workspace = true }
+chrono             = { workspace = true }

@@ -1,0 +1,692 @@
+services:
+
+  # ============================================================
+  # REDPANDA — Message bus (Kafka API, no JVM)
+  # Replaces NATS JetStream
+  # Ports: 9092 (Kafka), 9644 (Admin), 9645 (Pandaproxy)
+  # ============================================================
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    container_name: ravion-v2-redpanda
+    command:
+      - redpanda
+      - start
+      - --smp=2
+      - --memory=1G
+      - --overprovisioned
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --pandaproxy-addr=internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr=internal://redpanda:8082,external://localhost:18082
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --rpc-addr=redpanda:33145
+      - --advertise-rpc-addr=redpanda:33145
+      - --default-log-level=warn
+      - --overprovisioned
+    ports:
+      - "127.0.0.1:19092:19092"   # Kafka — localhost only
+      - "127.0.0.1:18082:18082"   # Pandaproxy — localhost only
+      - "127.0.0.1:18081:18081"   # Schema Registry — localhost only
+      - "127.0.0.1:9644:9644"     # Admin API — localhost only
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    networks:
+      - ravion-v2
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "info", "--brokers=redpanda:9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  # Redpanda Console — lightweight UI (no Grafana)
+  redpanda-console:
+    image: redpandadata/console:v2.7.2
+    container_name: ravion-v2-redpanda-console
+    environment:
+      CONFIG_FILEPATH: /etc/redpanda/console-config.yaml
+    volumes:
+      - ./infra/redpanda/console-config.yaml:/etc/redpanda/console-config.yaml:ro
+    ports:
+      - "127.0.0.1:9080:8080"     # Console UI — localhost only
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Topic initializer — creates all topics then exits
+  redpanda-init:
+    image: redpandadata/redpanda:v24.2.7
+    container_name: ravion-v2-redpanda-init
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    networks:
+      - ravion-v2
+    volumes:
+      - ./infra/redpanda/init-topics.sh:/init-topics.sh:ro
+    entrypoint: ["/bin/bash", "/init-topics.sh"]
+    restart: "no"
+
+  # ============================================================
+  # CLICKHOUSE — OLAP time-series storage
+  # Replaces QuestDB
+  # Ports: 9100 (HTTP), 9101 (Native), 9102 (PG compat)
+  # ============================================================
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    container_name: ravion-v2-clickhouse
+    environment:
+      CLICKHOUSE_DB: ravion
+      CLICKHOUSE_USER: ravion
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - "127.0.0.1:9100:8123"     # HTTP — localhost only
+      - "127.0.0.1:9101:9000"     # Native TCP — localhost only
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./infra/clickhouse/initdb:/docker-entrypoint-initdb.d:ro
+      - ./infra/clickhouse/config.xml:/etc/clickhouse-server/config.d/ravion.xml:ro
+    networks:
+      - ravion-v2
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: always
+    mem_limit: 3g
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+
+  # ============================================================
+  # VALKEY — Hot state cache (Redis 8 fork)
+  # LTP cache, strategy views, emergency lock, option chain
+  # Port: 9379 (no conflict with V1 redis on 6379)
+  # ============================================================
+  valkey:
+    image: valkey/valkey:8.0-alpine
+    container_name: ravion-v2-valkey
+    command:
+      - valkey-server
+      - --requirepass
+      - ${VALKEY_PASSWORD}
+      - --save
+      - "60 1"
+      - --loglevel
+      - warning
+      - --maxmemory
+      - 2gb
+      - --maxmemory-policy
+      - allkeys-lru
+    ports:
+      - "127.0.0.1:9379:6379"     # localhost only
+    volumes:
+      - valkey-data:/data
+    networks:
+      - ravion-v2
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-a", "${VALKEY_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ============================================================
+  # HASHICORP VAULT — Secrets management
+  # No more .env files with real credentials
+  # Port: 9200 (no conflict)
+  # ============================================================
+  vault:
+    image: hashicorp/vault:1.17
+    container_name: ravion-v2-vault
+    environment:
+      VAULT_ADDR: "http://0.0.0.0:8200"
+      VAULT_API_ADDR: "http://0.0.0.0:8200"
+      VAULT_LOG_LEVEL: warn
+    ports:
+      - "127.0.0.1:9200:8200"     # localhost only
+    volumes:
+      - vault-data:/vault/data
+      - ./vault/config/vault.hcl:/vault/config/vault.hcl:ro
+    cap_add:
+      - IPC_LOCK
+    command: vault server -config=/vault/config/vault.hcl
+    networks:
+      - ravion-v2
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8200/v1/sys/health | grep -q '\"sealed\":false'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  # ============================================================
+  # POSTGRES — Strategy control plane
+  # Replaces dev_registry.yaml + dynamic_registry.yaml
+  # WAL-based propagation to services
+  # Port: 9432
+  # ============================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: ravion-v2-postgres
+    environment:
+      POSTGRES_DB: ravion
+      POSTGRES_USER: ravion
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_replication_slots=4
+      - -c
+      - max_wal_senders=4
+    ports:
+      - "127.0.0.1:9432:5432"     # localhost only
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - ravion-v2
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ravion", "-d", "ravion"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ============================================================
+  # UPSTOX GATEWAY — WS V3 Protobuf → Redpanda + ClickHouse
+  # Mints trace_id per tick, publishes full L5 depth
+  # ============================================================
+  upstox-gateway:
+    build:
+      context: .
+      dockerfile: services/upstox-gateway/Dockerfile
+    container_name: ravion-v2-upstox-gateway
+    env_file: .env
+    environment:
+      VAULT_ADDR:  http://vault:8200
+      VAULT_TOKEN: ${VAULT_TOKEN}
+      # Required by atm_manager — without password atm_manager gets NOAUTH
+      # every 5s and ATM strike never updates. Bug fixed 2026-05-19.
+      VALKEY_URL:  "redis://:${VALKEY_PASSWORD}@valkey:6379"
+    volumes:
+      - ./services/upstox-gateway/data:/app/data:ro
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+    restart: always
+    mem_limit: 512m
+    profiles:
+      - services
+
+  # ============================================================
+  # INDICATOR ENGINE — Redpanda ticks → 50-tick bars + indicators
+  # Publishes market.bars, writes ravion.bars in ClickHouse
+  # ============================================================
+  indicator-engine:
+    build:
+      context: .
+      dockerfile: services/indicator-engine/Dockerfile
+    container_name: ravion-v2-indicator-engine
+    env_file: .env
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+  # ============================================================
+  # DATA QUALITY — raw tick sanity scoring → market.data_quality + Valkey
+  # ============================================================
+  data-quality:
+    build:
+      context: ./services/data-quality
+      dockerfile: Dockerfile
+    container_name: ravion-v2-data-quality
+    env_file: .env
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+  # ============================================================
+  # OPTIONS INTELLIGENCE — Live greeks, IV surface, ATM tracking → Valkey
+  # ============================================================
+  options-intelligence:
+    build:
+      context: ./services/options-intelligence
+      dockerfile: Dockerfile
+    container_name: ravion-v2-options-intelligence
+    env_file: .env
+    environment:
+      SERVICE_NAME: "options-intelligence"
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    restart: always
+    mem_limit: 512m
+    profiles:
+      - services
+
+  # ============================================================
+  # STRATEGY HOST — Runs CVD Buy + Z-Matrix brains on market.bars
+  # Publishes signals.live / signals.sim
+  # ============================================================
+  strategy-host:
+    build:
+      context: ./services/strategy-host
+      dockerfile: Dockerfile
+    container_name: ravion-v2-strategy-host
+    env_file: .env
+    environment:
+      SERVICE_NAME: "strategy-host"
+    volumes:
+      - strategy-logs:/app/logs   # per-strategy per-day log files
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    restart: always
+    mem_limit: 512m
+    profiles:
+      - services
+
+  # ============================================================
+  # TRADE MANAGER — Signal → risk gates → strike selection → OrderIntent
+  # ============================================================
+  trade-manager:
+    build:
+      context: ./services/trade-manager
+      dockerfile: Dockerfile
+    container_name: ravion-v2-trade-manager
+    env_file: .env
+    environment:
+      SERVICE_NAME:      "trade-manager"
+      LOT_SIZE:          "65"
+      TARGET_DELTA:      "0.30"
+      INITIAL_SL_PTS:    "4.0"
+      MAX_DAILY_LOSS_RS: "10000"
+      TRADING_MODE:      "LIVE"
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+  # ============================================================
+  # EXECUTION GATEWAY — OrderIntent → Flattrade REST/WS → fills
+  # ============================================================
+  execution-gateway:
+    build:
+      context: .
+      dockerfile: services/execution-gateway/Dockerfile
+    container_name: ravion-v2-execution-gateway
+    ipc: host
+    env_file: .env
+    environment:
+      VAULT_ADDR:    http://vault:8200
+      VAULT_TOKEN:   ${VAULT_TOKEN}
+      TRADING_MODE:  LIVE
+  # NOTE: trade-manager also needs LIVE so exit intents hit the broker.
+  # Set via trade-manager's own environment block below.
+    volumes:
+      - ravion-v2-execution-logs:/app/logs
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+  # ============================================================
+  # FLATTRADE GATEWAY — Flattrade depth WS → market.ticks.flattrade
+  # Live option LTPs for options-intelligence + trade-manager
+  # ============================================================
+  flattrade-gateway:
+    build:
+      context: .
+      dockerfile: services/flattrade-gateway/Dockerfile
+    container_name: ravion-v2-flattrade-gateway
+    ipc: host
+    env_file: .env
+    environment:
+      VAULT_ADDR:  http://vault:8200
+      VAULT_TOKEN: ${VAULT_TOKEN}
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+  # ============================================================
+  # PNL SERVICE — FIFO fill pairing → trades table + daily P&L in Valkey
+  # ============================================================
+  pnl-service:
+    build:
+      context: ./services/pnl-service
+      dockerfile: Dockerfile
+    container_name: ravion-v2-pnl-service
+    env_file: .env
+    environment:
+      LOT_SIZE: "65"
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+  # ============================================================
+  # EMERGENCY SERVICE — Out-of-band kill switch + Telegram bot
+  # REST API on 8090, lock level in Valkey, panic flatten on level=2
+  # ============================================================
+  emergency-service:
+    build:
+      context: ./services/emergency-service
+      dockerfile: Dockerfile
+    container_name: ravion-v2-emergency-service
+    env_file: .env
+    environment:
+      VAULT_ADDR:  http://vault:8200
+      VAULT_TOKEN: ${VAULT_TOKEN}
+    ports:
+      - "127.0.0.1:8093:8090"   # localhost only
+    volumes:
+      - strategy-logs:/app/logs:ro
+      - ravion-v2-execution-logs:/app/execution-logs:ro  # execution-gateway daily logs
+    networks:
+      - ravion-v2
+    depends_on:
+      valkey:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+  # ============================================================
+  # PRE-MARKET HEALTH — 9:00 IST checks + latency budget tracker
+  # REST API on :8091 for on-demand checks and dashboard
+  # ============================================================
+  premarket-health:
+    build:
+      context: ./services/premarket-health
+      dockerfile: Dockerfile
+    container_name: ravion-v2-premarket-health
+    env_file: .env
+    environment:
+      VAULT_ADDR:  http://vault:8200
+      VAULT_TOKEN: ${VAULT_TOKEN}
+    volumes:
+      - ./services/upstox-gateway/data:/app/data:ro  # instrument master age check
+    ports:
+      - "127.0.0.1:8092:8091"   # localhost only
+    networks:
+      - ravion-v2
+    depends_on:
+      valkey:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+  # ============================================================
+  # REPLAY ENGINE — Offline deterministic replay (Rust CLI)
+  # No network dependencies, no broker access, no live services
+  # ============================================================
+  replay-engine:
+    build:
+      context: .
+      dockerfile: services/replay-engine/Dockerfile
+    container_name: ravion-v2-replay-engine
+    volumes:
+      - ./data:/app/data:ro
+      - ./runs:/app/runs
+      - ./services/replay-engine:/app/services/replay-engine:ro
+    profiles:
+      - replay
+
+  # ============================================================
+  # REPLAY SERVICE — Streaming HTTP replay engine (Python/FastAPI)
+  # SSE-based bar-by-bar replay with live brain evaluation.
+  # Mounted into log-server's nginx via /replay/ location.
+  # Port: 9301 (internal only)
+  # ============================================================
+  replay-service:
+    build:
+      context: .
+      dockerfile: services/replay-engine/Dockerfile.service
+    container_name: ravion-v2-replay-service
+    env_file: .env
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DB:   ravion
+      CLICKHOUSE_USER: ravion
+      REPLAY_SERVICE_PORT: "9301"
+      LOT_SIZE:        "65"
+      INITIAL_SL_PTS:  "4.0"
+      PYTHONDONTWRITEBYTECODE: "1"
+    ports:
+      - "127.0.0.1:9301:9301"   # localhost only — nginx proxies /replay/
+    volumes:
+      - ./services/replay-engine/replay_service.py:/app/replay_service.py:ro
+      - ./services/replay-engine/canary.py:/app/canary.py:ro
+      - ./services/replay-engine/edge.py:/app/edge.py:ro
+      - ./services/strategy-host/brains:/app/brains:ro
+    networks:
+      - ravion-v2
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    restart: always
+    mem_limit: 512m
+    profiles:
+      - services
+
+  # ============================================================
+  # CALIBRATION — Nightly per-symbol indicator calibration
+  # Runs at 16:30 IST, writes to Valkey calibration:{symbol}
+  # ============================================================
+  calibration:
+    build:
+      context: ./services/calibration
+      dockerfile: Dockerfile
+    container_name: ravion-v2-calibration
+    env_file: .env
+    networks:
+      - ravion-v2
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+  # ============================================================
+  # DB-WRITER — Centralised ClickHouse write service (Rust)
+  # Consumes all Redpanda topics, writes to ClickHouse in parallel.
+  # ClickHouse async_insert=1 means writes ack in <1ms.
+  # All other services publish to Redpanda only — never write CH directly.
+  # ============================================================
+  db-writer:
+    build:
+      context: .
+      dockerfile: services/db-writer/Dockerfile
+    container_name: ravion-v2-db-writer
+    env_file: .env
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+  # ============================================================
+  # OPTION CHAIN — Upstox REST poll every 5s
+  # Writes full chain + surface + ATM to Valkey
+  # Writes Flattrade subscribe list (drives flattrade-gateway)
+  # Writes option_chain_history to ClickHouse for replay
+  # ============================================================
+  option-chain:
+    build:
+      context: ./services/option-chain
+      dockerfile: Dockerfile
+    container_name: ravion-v2-option-chain
+    env_file: .env
+    environment:
+      VAULT_ADDR:          http://vault:8200
+      VAULT_TOKEN:         ${VAULT_TOKEN}
+      POLL_INTERVAL_SECS:  "5"
+    networks:
+      - ravion-v2
+    depends_on:
+      valkey:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+  # ============================================================
+  # LOG SERVER — Structured log ingestion, SSE streaming, REST API
+  # Replaces docker logs -f + NATS logstream + Redis ring buffer
+  # SSE:  GET /events?service=X&level=Y&strategy_id=Z
+  # REST: GET /api/logs  /api/audit  /api/stats
+  # ============================================================
+  log-server:
+    build:
+      context: .
+      dockerfile: services/log-server/Dockerfile
+    container_name: ravion-v2-log-server
+    env_file: .env
+    environment:
+      LOG_SERVER_PORT: "9300"
+      PREMARKET_URL: "http://premarket-health:8091"
+      EMERGENCY_URL: "http://emergency-service:8090"
+      VALKEY_URL: "redis://:${VALKEY_PASSWORD}@valkey:6379"
+    ports:
+      - "127.0.0.1:9300:9300"   # localhost only
+    volumes:
+      - ./frontend:/app/static:ro
+    networks:
+      - ravion-v2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    profiles:
+      - services
+
+networks:
+  ravion-v2:
+    name: ravion-v2
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/16   # No overlap with V1 (172.18-20.x)
+
+volumes:
+  redpanda-data:
+    name: ravion-v2-redpanda-data
+  clickhouse-data:
+    name: ravion-v2-clickhouse-data
+  valkey-data:
+    name: ravion-v2-valkey-data
+  vault-data:
+    name: ravion-v2-vault-data
+  postgres-data:
+    name: ravion-v2-postgres-data
+  strategy-logs:
+    name: ravion-v2-strategy-logs   # per-strategy per-day text logs (/app/logs)
+  ravion-v2-execution-logs:
+    name: ravion-v2-execution-logs  # execution-gateway daily logs (/app/logs)

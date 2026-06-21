@@ -1,0 +1,37 @@
+[package]
+name    = "execution-gateway"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "execution-gateway"
+path = "src/main.rs"
+
+[dependencies]
+ravion-events      = { workspace = true }
+ravion-log      = { workspace = true }
+execution-core     = { workspace = true }
+rdkafka            = { workspace = true }
+tokio              = { workspace = true }
+tokio-tungstenite  = { workspace = true }
+futures-util       = { workspace = true }
+reqwest            = { workspace = true }
+serde              = { workspace = true }
+serde_json         = { workspace = true }
+tracing            = { workspace = true }
+tracing-subscriber = { workspace = true }
+chrono             = { workspace = true }
+uuid               = { workspace = true }
+dashmap            = "6"
+sha2               = "0.10"
+crossbeam-channel  = "0.5"
+redis              = { workspace = true }
+
+[dev-dependencies]
+tracing-subscriber = { workspace = true }
+
+[profile.release]
+opt-level     = 3
+lto           = true
+codegen-units = 1
+panic         = "abort"

@@ -1,0 +1,13 @@
+<clickhouse>
+    <!-- Allow external connections -->
+    <listen_host>0.0.0.0</listen_host>
+
+    <!-- Logging: warn only -->
+    <logger>
+        <level>warning</level>
+        <console>true</console>
+    </logger>
+
+    <!-- Allow async_insert settings to live in user profiles -->
+    <skip_check_for_incorrect_settings>1</skip_check_for_incorrect_settings>
+</clickhouse>

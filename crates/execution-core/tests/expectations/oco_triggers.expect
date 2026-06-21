@@ -1,0 +1,97 @@
+================================================================================
+RAVION V2 — OCO TRIGGER EXPECTATION TEST RUN
+================================================================================
+
+>>> SCENARIO 1: Happy Path Trigger Hits
+Active Brackets in Registry:
+  - strat_s1 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=5 cooldown_until=0.0 fired=false
+--------------------------------------------------------------------------------
+Tick: PE Leg ticks below PE Trigger (ltp=139.0)
+Result: None
+Tick: CE Leg ticks at CE Trigger (ltp=150.0)
+Result: Some(("strat_s1", "CE"))
+Active Brackets in Registry:
+  - strat_s1 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=5 cooldown_until=0.0 fired=true
+--------------------------------------------------------------------------------
+
+>>> SCENARIO 2: Cooldown Protection Guard
+Active Brackets in Registry:
+  - strat_s2 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=5 cooldown_until=1700000010.0 fired=false
+--------------------------------------------------------------------------------
+Tick: tick at 1700000005.0 (ltp=155.0) — should be BLOCKED by cooldown
+Result: None
+Tick: tick at 1700000012.0 (ltp=155.0) — cooldown has EXPIRED, should fire
+Result: Some(("strat_s2", "CE"))
+Active Brackets in Registry:
+  - strat_s2 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=5 cooldown_until=1700000010.0 fired=true
+--------------------------------------------------------------------------------
+
+>>> SCENARIO 3: Anti-Chase Cap Override
+Active Brackets in Registry:
+  - strat_s3 [CE: NFO|57050 trg=200.0 lim=200.5] [PE: NFO|57051 trg=0.0 lim=0.5] qty=75 bars_rem=5 cooldown_until=0.0 fired=false
+--------------------------------------------------------------------------------
+Tick: highly volatile tick jumps to ltp=180.0 (less than target trigger, should not fire)
+Result: None
+Tick: tick ticks at 196.0 (effective trigger = min(200, 196+5) = 200.0, no fire)
+Result: None
+Tick: tick ticks at 198.0 (effective trigger = min(200, 198+5) = 200.0, no fire)
+Result: None
+Tick: tick ticks at 200.0 (reaches target trigger, fires immediately)
+Result: Some(("strat_s3", "CE"))
+Active Brackets in Registry:
+  - strat_s3 [CE: NFO|57050 trg=200.0 lim=200.5] [PE: NFO|57051 trg=0.0 lim=0.5] qty=75 bars_rem=5 cooldown_until=0.0 fired=true
+--------------------------------------------------------------------------------
+
+>>> SCENARIO 4: 5-Bar Timeout Countdown
+Active Brackets in Registry:
+  - strat_s4 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=5 cooldown_until=0.0 fired=false
+--------------------------------------------------------------------------------
+Bar tick event #1
+  Expired strategy IDs: []
+Active Brackets in Registry:
+  - strat_s4 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=4 cooldown_until=0.0 fired=false
+--------------------------------------------------------------------------------
+Bar tick event #2
+  Expired strategy IDs: []
+Active Brackets in Registry:
+  - strat_s4 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=3 cooldown_until=0.0 fired=false
+--------------------------------------------------------------------------------
+Bar tick event #3
+  Expired strategy IDs: []
+Active Brackets in Registry:
+  - strat_s4 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=2 cooldown_until=0.0 fired=false
+--------------------------------------------------------------------------------
+Bar tick event #4
+  Expired strategy IDs: []
+Active Brackets in Registry:
+  - strat_s4 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=1 cooldown_until=0.0 fired=false
+--------------------------------------------------------------------------------
+Bar tick event #5
+  Expired strategy IDs: []
+Active Brackets in Registry:
+  - strat_s4 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=0 cooldown_until=0.0 fired=false
+--------------------------------------------------------------------------------
+Bar tick event #6
+  Expired strategy IDs: ["strat_s4"]
+Active Brackets in Registry:
+  [empty]
+--------------------------------------------------------------------------------
+
+>>> SCENARIO 5: Edge Cases & Multi-Leg Action
+Active Brackets in Registry:
+  - strat_s5 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=5 cooldown_until=0.0 fired=false
+--------------------------------------------------------------------------------
+Tick: Wrong instrument tick (instrument='NFO|99999' ltp=200.0)
+Result: None
+Tick: Zero LTP tick (instrument='NFO|57050' ltp=0.0)
+Result: None
+Tick: Valid PE tick (ltp=145.0) — fires successfully
+Result: Some(("strat_s5", "PE"))
+Active Brackets in Registry:
+  - strat_s5 [CE: NFO|57050 trg=150.0 lim=150.5] [PE: NFO|57051 trg=140.0 lim=140.5] qty=75 bars_rem=5 cooldown_until=0.0 fired=true
+--------------------------------------------------------------------------------
+Tick: duplicate tick on fired bracket — should NOT double fire
+Result: None
+================================================================================
+RAVION V2 — END OF EXPECTATION RUN
+================================================================================

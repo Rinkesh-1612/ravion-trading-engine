@@ -1,0 +1,29 @@
+[workspace]
+members = [
+    "crates/ravion-events",
+    "crates/execution-core",
+    "crates/ravion-log",
+    "services/indicator-engine",
+    "services/execution-gateway",
+]
+resolver = "2"
+
+# Shared dependency versions — change here, applies everywhere.
+[workspace.dependencies]
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+tokio       = { version = "1", features = ["full"] }
+rdkafka     = { version = "0.37", features = ["cmake-build"] }
+memmap2     = "0.9"
+reqwest     = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tracing     = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono      = { version = "0.4", features = ["serde"] }
+uuid        = { version = "1", features = ["v4"] }
+anyhow      = "1"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+ravion-events    = { path = "crates/ravion-events" }
+execution-core   = { path = "crates/execution-core" }
+ravion-log       = { path = "crates/ravion-log" }
+redis = { version = "0.25", features = ["tokio-comp", "connection-manager"] }

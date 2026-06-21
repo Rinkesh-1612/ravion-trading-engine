@@ -1,0 +1,15 @@
+kafka:
+  brokers:
+    - redpanda:9092
+
+redpanda:
+  adminApi:
+    enabled: true
+    urls:
+      - http://redpanda:9644
+
+server:
+  listenPort: 8080
+
+logger:
+  level: warn
